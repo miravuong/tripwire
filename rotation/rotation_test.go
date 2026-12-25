@@ -51,10 +51,14 @@ func TestRotateAllSuccess(t *testing.T) {
 }
 
 func TestRotateAllFailsWhenProviderFails(t *testing.T) {
-	svc := NewService(testProvider{name: "p1"}, testProvider{name: "p2", err: errors.New("boom")})
-	_, err := svc.RotateAll(context.Background(), validEvent())
-	if err == nil {
-		t.Fatal("expected error, got nil")
+	boom := errors.New("boom")
+	svc := NewService(testProvider{name: "p1", err: boom}, testProvider{name: "p2"})
+	results, err := svc.RotateAll(context.Background(), validEvent())
+	if !errors.Is(err, boom) {
+		t.Fatalf("expected the provider error, got %v", err)
+	}
+	if len(results) != 1 || results[0].Provider != "p2" {
+		t.Fatalf("expected p2 to run despite p1 failing, got %+v", results)
 	}
 }
 

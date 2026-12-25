@@ -114,7 +114,7 @@ func runServer(ctx context.Context) error {
 		Addr:         config.ListenAddr,
 		Handler:      handler,
 		ReadTimeout:  5 * time.Second,
-		WriteTimeout: 10 * time.Second,
+		WriteTimeout: server.MaxHandlingTime + 5*time.Second,
 		IdleTimeout:  60 * time.Second,
 	}
 
@@ -140,7 +140,9 @@ func runServer(ctx context.Context) error {
 
 	log.Println("shutting down")
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// Give an in-flight rotation time to finish rather than cutting it off
+	// between creating the new credential and retiring the old one.
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), server.MaxHandlingTime+5*time.Second)
 	defer cancel()
 
 	if err := srv.Shutdown(shutdownCtx); err != nil {

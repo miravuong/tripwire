@@ -10,8 +10,10 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/miravuong/tripwire/alerting"
@@ -21,6 +23,13 @@ import (
 const (
 	DefaultListenAddr     = ":8080"
 	MaxDetectionBodyBytes = 1 << 20
+
+	// MaxHandlingTime bounds how long one detection event can take. The HTTP
+	// server's write and shutdown timeouts must be at least this long.
+	MaxHandlingTime = alertTimeout + rotationTimeout
+
+	alertTimeout    = 10 * time.Second
+	rotationTimeout = 30 * time.Second
 
 	bearerPrefix = "Bearer "
 )
@@ -74,6 +83,7 @@ type app struct {
 	rotation RotationService
 	logger   *log.Logger
 	now      func() time.Time
+	seen     *eventCache
 }
 
 func NewHandler(deps Dependencies) (http.Handler, error) {
@@ -117,6 +127,7 @@ func newApp(deps Dependencies) (*app, error) {
 		rotation: deps.Rotation,
 		logger:   logger,
 		now:      now,
+		seen:     newEventCache(eventCacheTTL),
 	}, nil
 }
 
@@ -141,14 +152,19 @@ func (app *app) handleDetectionWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	results, err := app.rotation.RotateAll(r.Context(), event)
-	if err != nil {
-		app.logger.Printf("rotation failed: %v", err)
-		http.Error(w, "rotation failed", http.StatusInternalServerError)
+	key := eventKey(event)
+	if !app.seen.claim(key, app.now()) {
+		app.logger.Printf("duplicate detection event ignored: repository=%s commit=%s rule=%s", event.Repository, event.CommitSHA, event.Rule)
+		app.writeJSON(w, http.StatusOK, map[string]any{"status": "duplicate"})
 		return
 	}
 
-	alertEvent := alerting.Event{
+	// The sender hanging up must not interrupt a rotation halfway through.
+	ctx := context.WithoutCancel(r.Context())
+
+	// Alert before rotating: people must hear about a leak even when the
+	// automated response to it fails.
+	configured, failed := app.sendAlerts(ctx, alerting.Event{
 		Repository: event.Repository,
 		Branch:     event.Branch,
 		CommitSHA:  event.CommitSHA,
@@ -156,42 +172,89 @@ func (app *app) handleDetectionWebhook(w http.ResponseWriter, r *http.Request) {
 		FilePath:   fallback(event.FilePath, "unknown"),
 		Author:     fallback(event.Author, "unknown"),
 		DetectedAt: event.DetectedAt,
+	})
+
+	rotateCtx, cancel := context.WithTimeout(ctx, rotationTimeout)
+	defer cancel()
+	results, err := app.rotation.RotateAll(rotateCtx, event)
+
+	status, code := "accepted", http.StatusAccepted
+	switch {
+	case err != nil:
+		app.logger.Printf("rotation failed: %v", err)
+		status, code = "rotation failed", http.StatusInternalServerError
+	case configured > 0 && len(failed) == configured:
+		status, code = "all alerts failed", http.StatusBadGateway
+	}
+	if code != http.StatusAccepted {
+		// Let the sender retry an event that was not fully handled.
+		app.seen.release(key)
 	}
 
-	if app.config.DiscordWebhookURL != "" {
-		if err := app.sender.SendDiscord(r.Context(), app.config.DiscordWebhookURL, alertEvent); err != nil {
-			app.logger.Printf("discord alert dispatch failed: %v", err)
-			http.Error(w, "discord alert dispatch failed", http.StatusInternalServerError)
-			return
-		}
-	}
-
-	if app.config.SlackWebhookURL != "" {
-		if err := app.sender.SendSlack(r.Context(), app.config.SlackWebhookURL, alertEvent); err != nil {
-			app.logger.Printf("slack alert dispatch failed: %v", err)
-			http.Error(w, "slack alert dispatch failed", http.StatusInternalServerError)
-			return
-		}
-	}
-
-	if app.config.GenericAlertWebhookURL != "" {
-		if err := app.sender.SendWebhook(r.Context(), app.config.GenericAlertWebhookURL, alertEvent); err != nil {
-			app.logger.Printf("generic webhook dispatch failed: %v", err)
-			http.Error(w, "webhook alert dispatch failed", http.StatusInternalServerError)
-			return
-		}
-	}
-
-	response := map[string]any{
-		"status":           "accepted",
+	app.writeJSON(w, code, map[string]any{
+		"status":           status,
 		"rotations_count":  len(results),
 		"rotation_results": results,
+		"failed_alerts":    failed,
+	})
+}
+
+// sendAlerts notifies every configured channel concurrently, so a slow or
+// broken channel cannot hold back the others. It returns how many channels are
+// configured and the names of those that failed.
+func (app *app) sendAlerts(ctx context.Context, event alerting.Event) (int, []string) {
+	ctx, cancel := context.WithTimeout(ctx, alertTimeout)
+	defer cancel()
+
+	channels := []struct {
+		name string
+		url  string
+		send func(context.Context, string, alerting.Event) error
+	}{
+		{"discord", app.config.DiscordWebhookURL, app.sender.SendDiscord},
+		{"slack", app.config.SlackWebhookURL, app.sender.SendSlack},
+		{"webhook", app.config.GenericAlertWebhookURL, app.sender.SendWebhook},
 	}
+
+	var wg sync.WaitGroup
+	errs := make([]error, len(channels))
+	configured := 0
+	for i, channel := range channels {
+		if channel.url == "" {
+			continue
+		}
+		configured++
+		wg.Go(func() {
+			errs[i] = channel.send(ctx, channel.url, event)
+		})
+	}
+	wg.Wait()
+
+	failed := []string{}
+	for i, err := range errs {
+		if err != nil {
+			app.logger.Printf("%s alert dispatch failed: %v", channels[i].name, redactURL(err))
+			failed = append(failed, channels[i].name)
+		}
+	}
+	return configured, failed
+}
+
+// redactURL strips the request URL from HTTP client errors. Discord and Slack
+// webhook URLs are credentials and must not reach the logs.
+func redactURL(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return urlErr.Err
+	}
+	return err
+}
+
+func (app *app) writeJSON(w http.ResponseWriter, code int, body any) {
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusAccepted)
-	if err := json.NewEncoder(w).Encode(response); err != nil {
+	w.WriteHeader(code)
+	if err := json.NewEncoder(w).Encode(body); err != nil {
 		app.logger.Printf("encode response failed: %v", err)
-		return
 	}
 }
 

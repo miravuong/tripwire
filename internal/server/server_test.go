@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -38,11 +40,12 @@ type fakeAlertSender struct {
 	slackEvents   []alerting.Event
 	webhookEvents []alerting.Event
 	err           error
+	discordErr    error
 }
 
 func (s *fakeAlertSender) SendDiscord(_ context.Context, _ string, event alerting.Event) error {
 	s.discordEvents = append(s.discordEvents, event)
-	return s.err
+	return errors.Join(s.err, s.discordErr)
 }
 
 func (s *fakeAlertSender) SendSlack(_ context.Context, _ string, event alerting.Event) error {
@@ -229,15 +232,89 @@ func TestDetectionWebhookRejectsInvalidJSON(t *testing.T) {
 
 func TestDetectionWebhookReturnsRotationFailure(t *testing.T) {
 	rotationSvc := &fakeRotationService{err: errors.New("boom")}
-	handler := mustHandler(t, Config{DetectionWebhookToken: testWebhookToken}, &fakeAlertSender{}, rotationSvc)
+	alertSender := &fakeAlertSender{}
+	handler := mustHandler(t, allChannels(), alertSender, rotationSvc)
 
-	req := authenticatedRequest(http.MethodPost, "/webhook/detection", validDetectionJSON())
-	rec := httptest.NewRecorder()
-
-	handler.ServeHTTP(rec, req)
-
+	rec := postEvent(handler, validDetectionJSON())
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("expected status %d, got %d", http.StatusInternalServerError, rec.Code)
+	}
+	if len(alertSender.discordEvents) != 1 || len(alertSender.slackEvents) != 1 || len(alertSender.webhookEvents) != 1 {
+		t.Fatalf("expected every channel to be alerted despite the rotation failure, got %+v", alertSender)
+	}
+
+	// A failed event must be retryable.
+	rotationSvc.err = nil
+	if rec := postEvent(handler, validDetectionJSON()); rec.Code != http.StatusAccepted {
+		t.Fatalf("expected retry status %d, got %d", http.StatusAccepted, rec.Code)
+	}
+}
+
+func TestDetectionWebhookOneFailedChannelDoesNotBlockOthers(t *testing.T) {
+	rotationSvc := &fakeRotationService{}
+	alertSender := &fakeAlertSender{discordErr: errors.New("discord down")}
+	handler := mustHandler(t, allChannels(), alertSender, rotationSvc)
+
+	rec := postEvent(handler, validDetectionJSON())
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected status %d, got %d", http.StatusAccepted, rec.Code)
+	}
+	if len(alertSender.slackEvents) != 1 || len(alertSender.webhookEvents) != 1 || len(rotationSvc.events) != 1 {
+		t.Fatal("expected the remaining channels and rotation to run")
+	}
+	if !strings.Contains(rec.Body.String(), `"failed_alerts":["discord"]`) {
+		t.Fatalf("expected discord to be reported as failed, got %s", rec.Body.String())
+	}
+}
+
+func TestDetectionWebhookReportsWhenNobodyWasAlerted(t *testing.T) {
+	rotationSvc := &fakeRotationService{}
+	handler := mustHandler(t, allChannels(), &fakeAlertSender{err: errors.New("down")}, rotationSvc)
+
+	rec := postEvent(handler, validDetectionJSON())
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("expected status %d, got %d", http.StatusBadGateway, rec.Code)
+	}
+	if len(rotationSvc.events) != 1 {
+		t.Fatal("expected rotation to run even though alerting failed")
+	}
+}
+
+func TestDetectionWebhookIgnoresDuplicateEvents(t *testing.T) {
+	rotationSvc := &fakeRotationService{}
+	alertSender := &fakeAlertSender{}
+	handler := mustHandler(t, allChannels(), alertSender, rotationSvc)
+
+	if rec := postEvent(handler, validDetectionJSON()); rec.Code != http.StatusAccepted {
+		t.Fatalf("expected status %d, got %d", http.StatusAccepted, rec.Code)
+	}
+	if rec := postEvent(handler, validDetectionJSON()); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "duplicate") {
+		t.Fatalf("expected a duplicate response, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(rotationSvc.events) != 1 || len(alertSender.discordEvents) != 1 {
+		t.Fatal("expected the duplicate to be neither alerted nor rotated")
+	}
+
+	other := strings.Replace(validDetectionJSON(), "config/settings.py", "config/other.py", 1)
+	if rec := postEvent(handler, other); rec.Code != http.StatusAccepted {
+		t.Fatalf("expected a different finding to be accepted, got %d", rec.Code)
+	}
+}
+
+func TestEventCacheExpires(t *testing.T) {
+	cache := newEventCache(time.Hour)
+	if !cache.claim("k", fixedTime()) || cache.claim("k", fixedTime().Add(59*time.Minute)) {
+		t.Fatal("expected the key to be held within the TTL")
+	}
+	if !cache.claim("k", fixedTime().Add(time.Hour)) {
+		t.Fatal("expected the key to be claimable after the TTL")
+	}
+}
+
+func TestRedactURLHidesWebhookURL(t *testing.T) {
+	err := fmt.Errorf("send webhook: %w", &url.Error{Op: "Post", URL: "https://discord.example/secret-token", Err: errors.New("timeout")})
+	if got := redactURL(err).Error(); strings.Contains(got, "secret-token") {
+		t.Fatalf("webhook URL leaked into %q", got)
 	}
 }
 
@@ -271,6 +348,21 @@ func mustHandler(t *testing.T, config Config, sender *fakeAlertSender, rotationS
 		t.Fatalf("NewHandler returned error: %v", err)
 	}
 	return handler
+}
+
+func allChannels() Config {
+	return Config{
+		DetectionWebhookToken:  testWebhookToken,
+		DiscordWebhookURL:      "https://example.com/discord",
+		SlackWebhookURL:        "https://example.com/slack",
+		GenericAlertWebhookURL: "https://example.com/webhook",
+	}
+}
+
+func postEvent(handler http.Handler, body string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, authenticatedRequest(http.MethodPost, "/webhook/detection", body))
+	return rec
 }
 
 func authenticatedRequest(method, target, body string) *http.Request {

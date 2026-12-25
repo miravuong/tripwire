@@ -66,6 +66,9 @@ func NewService(providers ...Provider) *Service {
 	return &Service{providers: clean}
 }
 
+// RotateAll runs every provider, even when an earlier one fails, so one broken
+// integration cannot stop the others from containing a leak. It returns the
+// results of the providers that succeeded together with the joined errors.
 func (s *Service) RotateAll(ctx context.Context, event DetectionEvent) ([]RotationResult, error) {
 	if err := event.Validate(); err != nil {
 		return nil, fmt.Errorf("validate event: %w", err)
@@ -74,11 +77,13 @@ func (s *Service) RotateAll(ctx context.Context, event DetectionEvent) ([]Rotati
 		return nil, errors.New("no rotation providers configured")
 	}
 
+	var errs []error
 	results := make([]RotationResult, 0, len(s.providers))
 	for _, provider := range s.providers {
 		result, err := provider.Rotate(ctx, event)
 		if err != nil {
-			return nil, fmt.Errorf("%s rotation failed: %w", provider.Name(), err)
+			errs = append(errs, fmt.Errorf("%s rotation failed: %w", provider.Name(), err))
+			continue
 		}
 		if result.Provider == "" {
 			result.Provider = provider.Name()
@@ -91,5 +96,5 @@ func (s *Service) RotateAll(ctx context.Context, event DetectionEvent) ([]Rotati
 		}
 		results = append(results, result)
 	}
-	return results, nil
+	return results, errors.Join(errs...)
 }
