@@ -1,100 +1,83 @@
 #!/usr/bin/env bash
+# Checks every custom rule in .gitleaks.toml against a value it must detect, and
+# checks that harmless look-alikes are not reported.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONFIG_FILE="${REPO_ROOT}/.gitleaks.toml"
+LEAKS_FOUND=2
 
 if ! command -v gitleaks >/dev/null 2>&1; then
-  echo "gitleaks is required. Install with: brew install gitleaks"
-  exit 1
-fi
-
-if [[ ! -f "${CONFIG_FILE}" ]]; then
-  echo "Could not find config file: ${CONFIG_FILE}"
+  echo "gitleaks is required. Install with: brew install gitleaks" >&2
   exit 1
 fi
 
 WORKDIR="$(mktemp -d)"
-POS_FILE="${WORKDIR}/positive-cases.txt"
-NEG_FILE="${WORKDIR}/negative-cases.txt"
+trap 'rm -rf "${WORKDIR}"' EXIT
 
-cleanup() {
-  rm -rf "${WORKDIR}"
-}
-trap cleanup EXIT
+repeat() { printf "%0.s$1" $(seq "$2"); }
 
-# Build realistic tokens in pieces so this helper script itself does not
-# accidentally look like a secret leak in your repo.
-vault_prefix="hvs"
-vault_token="${vault_prefix}.$(printf 'A%.0s' {1..28})"
+# Build the samples in pieces so that this script does not itself look like a
+# leak. The file name is the ID of the rule that must match.
+mkdir "${WORKDIR}/positive" "${WORKDIR}/negative"
+positive() { printf '%s\n' "$2" >"${WORKDIR}/positive/$1.txt"; }
 
-db_scheme_part1="post"
-db_scheme_part2="gres"
-db_uri="${db_scheme_part1}${db_scheme_part2}://tripwire:Sup3rSecurePass@db.example.com:5432/tripwire"
+positive vault-token "vault_token = \"hvs"".$(repeat A 28)\""
+positive database-uri "database_url = \"post""gres://tripwire:Sup3rSecurePass@db.internal:5432/tripwire\""
+positive hardcoded-password "pass""word = \"Sup3rSecurePass\""
+positive slack-webhook-url "slack = \"https://hooks"".slack.com/services/T$(repeat 1 8)/B$(repeat 2 8)/x8Kq2LmZ7vRt4NpW9sYb3HdF\""
+positive kubernetes-sa-token "k8s""_token = \"eyJ$(repeat x 60)\""
+positive webhook-with-token "webhook = \"https://alerts.internal/hook?tok""en=q7Zp2LxV9mKc4TnB8sWd\""
 
-pw_key_part1="pass"
-pw_key_part2="word"
-pw_line="${pw_key_part1}${pw_key_part2} = \"Sup3rSecurePass\""
-
-slack_host_1="https://hooks"
-slack_host_2=".slack.com/services/"
-slack_tid="T$(printf '1%.0s' {1..8})"
-slack_bid="B$(printf '2%.0s' {1..8})"
-slack_secret="$(printf 'a%.0s' {1..26})"
-slack_webhook="${slack_host_1}${slack_host_2}${slack_tid}/${slack_bid}/${slack_secret}"
-
-k8s_key_part1="k8s"
-k8s_key_part2="_token"
-k8s_jwt_head="eyJ"
-k8s_jwt_tail="$(printf 'x%.0s' {1..60})"
-k8s_token_line="${k8s_key_part1}${k8s_key_part2} = \"${k8s_jwt_head}${k8s_jwt_tail}\""
-
-webhook_base="https://alerts.example.com/hook"
-webhook_q_key="token"
-webhook_q_val="$(printf 'Z%.0s' {1..20})"
-webhook_with_token="${webhook_base}?${webhook_q_key}=${webhook_q_val}"
-
-cat >"${POS_FILE}" <<EOF
-# Positive cases: these should be detected by your .gitleaks.toml
-vault_token = "${vault_token}"
-database_url = "${db_uri}"
-${pw_line}
-slack_webhook = "${slack_webhook}"
-${k8s_token_line}
-webhook = "${webhook_with_token}"
-EOF
-
-cat >"${NEG_FILE}" <<'EOF'
-# Negative cases: these should not match your custom rules
+cat >"${WORKDIR}/negative/lookalikes.txt" <<'SAMPLES'
 commit_sha = "abc1234def5678"
 service_url = "https://example.com/path?foo=bar"
 note = "password reset flow docs"
+password = "password"
 postgres_hint = "postgres://user@db.example.com/no-password"
-EOF
+SAMPLES
 
-echo "Created test files in: ${WORKDIR}"
-echo "Running gitleaks against positive and negative test cases..."
-echo
+# scan DIR REPORT: writes the report and prints nothing. Fails if gitleaks itself
+# fails, which must not be mistaken for "leaks found" or "no leaks".
+scan() {
+  local status=0
+  gitleaks dir "$1" --config "${CONFIG_FILE}" --report-path "$2" \
+    --exit-code "${LEAKS_FOUND}" --no-banner --log-level error || status=$?
+  if [[ "${status}" -ne 0 && "${status}" -ne "${LEAKS_FOUND}" ]]; then
+    echo "gitleaks failed with status ${status}" >&2
+    exit 1
+  fi
+}
 
-set +e
-gitleaks detect --no-git --source "${WORKDIR}" --config "${CONFIG_FILE}" --verbose
-RESULT=$?
-set -e
+failures=0
+check() { # check DESCRIPTION CONDITION...
+  local description="$1"
+  shift
+  if "$@"; then
+    echo "ok    ${description}"
+  else
+    echo "FAIL  ${description}"
+    failures=$((failures + 1))
+  fi
+}
+reports() { grep -q "\"RuleID\": \"$2\"" "$1"; }
+has_sample() { [[ -f "${WORKDIR}/positive/$1.txt" ]]; }
+is_clean() { ! grep -q '"RuleID"' "$1"; }
 
-echo
-if [[ "${RESULT}" -eq 0 ]]; then
-  echo "No leaks detected. This is unexpected for positive cases."
+for rule in $(sed -n 's/^id = "\(.*\)".*/\1/p' "${CONFIG_FILE}"); do
+  if ! has_sample "${rule}"; then
+    check "${rule} has a test case" false
+    continue
+  fi
+  report="${WORKDIR}/${rule}.json"
+  scan "${WORKDIR}/positive/${rule}.txt" "${report}"
+  check "${rule} is detected" reports "${report}" "${rule}"
+done
+
+scan "${WORKDIR}/negative" "${WORKDIR}/negative.json"
+check "look-alikes are not reported" is_clean "${WORKDIR}/negative.json"
+
+if [[ "${failures}" -ne 0 ]]; then
+  echo "${failures} check(s) failed" >&2
   exit 1
 fi
-
-echo "Leaks detected as expected."
-echo
-echo "Expected rule hits include:"
-echo "  - vault-token"
-echo "  - database-uri"
-echo "  - hardcoded-password"
-echo "  - slack-webhook-url"
-echo "  - kubernetes-sa-token"
-echo "  - webhook-with-token"
-echo
-echo "Tip: rerun with --redact if you want sanitized terminal output."
