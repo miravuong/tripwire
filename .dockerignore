@@ -1,0 +1,6 @@
+# Only Go sources are needed to build the image. Ignoring everything else keeps
+# .env files, git history and Terraform state out of the build context.
+*
+!go.mod
+!go.sum
+!**/*.go

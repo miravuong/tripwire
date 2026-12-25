@@ -14,14 +14,44 @@ spec:
       labels:
         app: tripwire
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      # Must outlast the server's shutdown timeout so that a rotation in progress
+      # can finish.
+      terminationGracePeriodSeconds: 60
       containers:
         - name: tripwire
           image: tripwire:latest
           imagePullPolicy: Never
           ports:
-            - containerPort: 8080
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
           envFrom:
             - configMapRef:
                 name: tripwire-config
             - secretRef:
                 name: tripwire-secrets
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

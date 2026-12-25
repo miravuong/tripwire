@@ -1,1 +1,7 @@
 .env
+
+# Local build and scan output
+/tripwire
+/tripwire.exe
+gitleaks-report.json
+results.sarif
