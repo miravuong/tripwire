@@ -1,0 +1,3 @@
+# Fake key that an old README used to demonstrate the pre-commit hook. Only scans
+# of the whole history reach it, such as after a force-push to main.
+7cfb8b65cc0aef650cf1540756d0d1dedef4409f:README.md:aws-access-token:223
