@@ -51,6 +51,12 @@ vault write auth/approle/login \
   secret_id=<secret-id>
 ```
 
+Tripwire logs in by itself when given the two values as `VAULT_ROLE_ID` and
+`VAULT_SECRET_ID`. By default a SecretID expires after 24 hours or 20 logins, and
+rotation fails from then on. Either renew it on a schedule, or raise
+`secret_id_ttl` and `secret_id_num_uses` (0 means unlimited) and protect the
+SecretID accordingly.
+
 ## State & secrets
 
 - State can contain sensitive values; the bundled `.gitignore` keeps `*.tfstate`
