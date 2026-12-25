@@ -2,21 +2,36 @@ apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: tripwire-rotation
+  labels:
+    app: tripwire-rotation
 spec:
+  # Weekly. Each run replaces the current key only once it is older than
+  # AWS_ROTATION_MAX_KEY_AGE, and retires keys that were already replaced.
   schedule: "0 3 * * 1"
+  concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 2
   failedJobsHistoryLimit: 2
   jobTemplate:
     spec:
+      backoffLimit: 1
       template:
+        metadata:
+          labels:
+            app: tripwire-rotation
         spec:
-          restartPolicy: OnFailure
+          restartPolicy: Never
           containers:
             - name: rotation
               image: tripwire:latest
-              command: ["/usr/local/bin/tripwire"]
+              # The image is built inside Minikube and exists in no registry.
+              imagePullPolicy: Never
               args:
                 - "rotate"
+              envFrom:
+                - configMapRef:
+                    name: tripwire-config
+                - secretRef:
+                    name: tripwire-secrets
               env:
                 - name: ROTATION_ENABLED
                   value: "true"

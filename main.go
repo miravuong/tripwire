@@ -155,7 +155,11 @@ func runServer(ctx context.Context) error {
 }
 
 func runScheduledRotation(ctx context.Context) error {
-	if !rotationEnabled() {
+	enabled, err := rotationEnabled()
+	if err != nil {
+		return err
+	}
+	if !enabled {
 		log.Println("scheduled rotation disabled")
 		return nil
 	}
@@ -166,11 +170,6 @@ func runScheduledRotation(ctx context.Context) error {
 	}
 	rotationSvc := rotation.NewService(providers...)
 	results, err := rotationSvc.RotateAll(ctx, scheduledRotationEvent(time.Now().UTC()))
-	if err != nil {
-		return fmt.Errorf("scheduled rotation: %w", err)
-	}
-
-	log.Printf("scheduled rotation completed: rotations_count=%d", len(results))
 	for _, result := range results {
 		log.Printf("rotation result: provider=%s status=%s credential_id=%s message=%s",
 			result.Provider,
@@ -179,21 +178,25 @@ func runScheduledRotation(ctx context.Context) error {
 			result.Message,
 		)
 	}
+	if err != nil {
+		return fmt.Errorf("scheduled rotation: %w", err)
+	}
+	log.Printf("scheduled rotation completed: rotations_count=%d", len(results))
 	return nil
 }
 
-func rotationEnabled() bool {
+// rotationEnabled reads ROTATION_ENABLED. An unrecognized value is an error: this
+// is an off switch, so guessing "on" could rotate credentials against the
+// operator's wishes.
+func rotationEnabled() (bool, error) {
 	value := os.Getenv("ROTATION_ENABLED")
-	if value == "" {
-		return true
-	}
-	switch value {
-	case "1", "true", "TRUE", "True", "yes", "YES", "Yes":
-		return true
-	case "0", "false", "FALSE", "False", "no", "NO", "No":
-		return false
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "", "1", "true", "yes", "on":
+		return true, nil
+	case "0", "false", "no", "off":
+		return false, nil
 	default:
-		return true
+		return false, fmt.Errorf("ROTATION_ENABLED: unrecognized value %q, use true or false", value)
 	}
 }
 

@@ -4,3 +4,7 @@ metadata:
   name: tripwire-config
 data:
   VAULT_ADDR: "http://vault:8200"
+  AWS_REGION: "us-east-1"
+  # Uncomment to enable AWS key rotation. This also needs the Vault and AWS
+  # credentials described in k8s/secret.yaml.
+  # AWS_ROTATION_IAM_USER: "<iam-user-to-rotate>"
