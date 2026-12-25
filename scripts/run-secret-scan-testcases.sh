@@ -64,7 +64,7 @@ reports() { grep -q "\"RuleID\": \"$2\"" "$1"; }
 has_sample() { [[ -f "${WORKDIR}/positive/$1.txt" ]]; }
 is_clean() { ! grep -q '"RuleID"' "$1"; }
 
-for rule in $(sed -n 's/^id = "\(.*\)".*/\1/p' "${CONFIG_FILE}"); do
+while IFS= read -r rule; do
   if ! has_sample "${rule}"; then
     check "${rule} has a test case" false
     continue
@@ -72,7 +72,7 @@ for rule in $(sed -n 's/^id = "\(.*\)".*/\1/p' "${CONFIG_FILE}"); do
   report="${WORKDIR}/${rule}.json"
   scan "${WORKDIR}/positive/${rule}.txt" "${report}"
   check "${rule} is detected" reports "${report}" "${rule}"
-done
+done < <(sed -n 's/^id = "\(.*\)".*/\1/p' "${CONFIG_FILE}")
 
 scan "${WORKDIR}/negative" "${WORKDIR}/negative.json"
 check "look-alikes are not reported" is_clean "${WORKDIR}/negative.json"
