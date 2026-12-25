@@ -177,6 +177,9 @@ func (app *app) handleDetectionWebhook(w http.ResponseWriter, r *http.Request) {
 	rotateCtx, cancel := context.WithTimeout(ctx, rotationTimeout)
 	defer cancel()
 	results, err := app.rotation.RotateAll(rotateCtx, event)
+	for _, result := range results {
+		app.logger.Printf("rotation result: provider=%s status=%s message=%s", result.Provider, result.Status, result.Message)
+	}
 
 	status, code := "accepted", http.StatusAccepted
 	switch {
