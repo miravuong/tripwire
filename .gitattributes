@@ -1,0 +1,3 @@
+# Keep Go and shell sources LF everywhere: gofmt and bash both reject CRLF.
+*.go text eol=lf
+*.sh text eol=lf

@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"main/alerting"
-	"main/rotation"
+	"github.com/miravuong/tripwire/alerting"
+	"github.com/miravuong/tripwire/rotation"
 )
 
 const testWebhookToken = "test-webhook-token"

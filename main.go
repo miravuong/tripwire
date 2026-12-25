@@ -12,11 +12,11 @@ import (
 	"syscall"
 	"time"
 
-	"main/alerting"
-	"main/internal/server"
-	"main/rotation"
-	awsprovider "main/rotation/providers/aws"
-	"main/rotation/providers/noop"
+	"github.com/miravuong/tripwire/alerting"
+	"github.com/miravuong/tripwire/internal/server"
+	"github.com/miravuong/tripwire/rotation"
+	awsprovider "github.com/miravuong/tripwire/rotation/providers/aws"
+	"github.com/miravuong/tripwire/rotation/providers/noop"
 )
 
 const (

@@ -8,7 +8,7 @@ import (
 	"os"
 	"time"
 
-	"main/alerting"
+	"github.com/miravuong/tripwire/alerting"
 )
 
 func main() {

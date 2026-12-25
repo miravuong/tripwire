@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"main/rotation"
+	"github.com/miravuong/tripwire/rotation"
 )
 
 // Provider is a safe default provider that logs simulated rotations.

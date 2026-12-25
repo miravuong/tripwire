@@ -19,7 +19,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/iam"
 	iamtypes "github.com/aws/aws-sdk-go-v2/service/iam/types"
 
-	"main/rotation"
+	"github.com/miravuong/tripwire/rotation"
 )
 
 const providerName = "aws-iam"
