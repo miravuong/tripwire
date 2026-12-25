@@ -14,6 +14,7 @@ import (
 
 	"github.com/miravuong/tripwire/alerting"
 	"github.com/miravuong/tripwire/internal/server"
+	"github.com/miravuong/tripwire/internal/vault"
 	"github.com/miravuong/tripwire/rotation"
 	awsprovider "github.com/miravuong/tripwire/rotation/providers/aws"
 	"github.com/miravuong/tripwire/rotation/providers/noop"
@@ -204,12 +205,13 @@ func scheduledRotationEvent(detectedAt time.Time) rotation.DetectionEvent {
 		Rule:       getenvDefault("ROTATION_RULE", defaultScheduledRule),
 		Source:     getenvDefault("ROTATION_SOURCE", defaultScheduledSource),
 		DetectedAt: detectedAt,
+		Scheduled:  true,
 	}
 }
 
 // buildRotationProviders assembles the rotation provider chain from the
 // environment. The noop provider is always present; the AWS provider is added
-// when AWS_ROTATION_IAM_USER is set.
+// when AWS_ROTATION_IAM_USER is set, and then needs Vault to store new keys in.
 func buildRotationProviders(ctx context.Context) ([]rotation.Provider, error) {
 	providers := []rotation.Provider{noop.NewProvider()}
 
@@ -218,9 +220,24 @@ func buildRotationProviders(ctx context.Context) ([]rotation.Provider, error) {
 		return providers, nil
 	}
 
+	store, err := vault.NewClient(nil, vault.ConfigFromEnv())
+	if err != nil {
+		return nil, fmt.Errorf("AWS rotation stores new keys in Vault: %w", err)
+	}
+	maxKeyAge, err := getenvDuration("AWS_ROTATION_MAX_KEY_AGE")
+	if err != nil {
+		return nil, err
+	}
+	gracePeriod, err := getenvDuration("AWS_ROTATION_GRACE_PERIOD")
+	if err != nil {
+		return nil, err
+	}
 	awsProv, err := awsprovider.NewProvider(ctx, awsprovider.Config{
 		IAMUser:      iamUser,
 		RulePrefixes: splitCSV(os.Getenv("AWS_ROTATION_RULE_PREFIXES")),
+		MaxKeyAge:    maxKeyAge,
+		GracePeriod:  gracePeriod,
+		Store:        store,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("aws provider: %w", err)
@@ -242,6 +259,20 @@ func splitCSV(value string) []string {
 		}
 	}
 	return out
+}
+
+// getenvDuration parses a duration such as "2160h". Unset means zero, which
+// selects the provider's default.
+func getenvDuration(key string) (time.Duration, error) {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		return 0, nil
+	}
+	parsed, err := time.ParseDuration(value)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", key, err)
+	}
+	return parsed, nil
 }
 
 func getenvDefault(key, fallback string) string {

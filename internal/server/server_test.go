@@ -299,6 +299,24 @@ func TestDetectionWebhookIgnoresDuplicateEvents(t *testing.T) {
 	if rec := postEvent(handler, other); rec.Code != http.StatusAccepted {
 		t.Fatalf("expected a different finding to be accepted, got %d", rec.Code)
 	}
+
+	secondKey := strings.Replace(validDetectionJSON(), "{", `{"access_key_id": "AKIA_SECOND",`, 1)
+	if rec := postEvent(handler, secondKey); rec.Code != http.StatusAccepted {
+		t.Fatalf("expected a second key in the same file to be accepted, got %d", rec.Code)
+	}
+}
+
+func TestDetectionWebhookCannotTriggerScheduledRotation(t *testing.T) {
+	rotationSvc := &fakeRotationService{}
+	handler := mustHandler(t, Config{DetectionWebhookToken: testWebhookToken}, &fakeAlertSender{}, rotationSvc)
+
+	body := strings.Replace(validDetectionJSON(), "{", `{"scheduled": true, "Scheduled": true,`, 1)
+	if rec := postEvent(handler, body); rec.Code != http.StatusAccepted {
+		t.Fatalf("expected status %d, got %d", http.StatusAccepted, rec.Code)
+	}
+	if rotationSvc.events[0].Scheduled {
+		t.Fatal("a webhook caller must not be able to mark an event as scheduled")
+	}
 }
 
 func TestEventCacheExpires(t *testing.T) {

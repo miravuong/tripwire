@@ -284,6 +284,8 @@ func (app *app) decodeDetectionEvent(r *http.Request) (rotation.DetectionEvent, 
 		Author:     strings.TrimSpace(r.Header.Get("X-Author")),
 		Source:     "http-header",
 		DetectedAt: app.now(),
+
+		AccessKeyID: strings.TrimSpace(r.Header.Get("X-Access-Key-ID")),
 	}
 
 	body, err := io.ReadAll(io.LimitReader(r.Body, MaxDetectionBodyBytes+1))
@@ -311,6 +313,7 @@ func (app *app) decodeDetectionEvent(r *http.Request) (rotation.DetectionEvent, 
 	payload.Rule = fallback(payload.Rule, event.Rule)
 	payload.FilePath = fallback(payload.FilePath, event.FilePath)
 	payload.Author = fallback(payload.Author, event.Author)
+	payload.AccessKeyID = fallback(payload.AccessKeyID, event.AccessKeyID)
 	payload.Source = fallback(payload.Source, "github-actions")
 	if payload.DetectedAt.IsZero() {
 		payload.DetectedAt = app.now()

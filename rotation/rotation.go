@@ -18,6 +18,14 @@ type DetectionEvent struct {
 	Author     string    `json:"author"`
 	Source     string    `json:"source"`
 	DetectedAt time.Time `json:"detected_at"`
+
+	// AccessKeyID identifies the leaked AWS key. It is an identifier, not a
+	// secret; the secret itself must never be part of an event.
+	AccessKeyID string `json:"access_key_id,omitempty"`
+
+	// Scheduled marks routine rotation with no leak behind it. It cannot be set
+	// through JSON, so webhook callers cannot trigger scheduled rotation.
+	Scheduled bool `json:"-"`
 }
 
 func (e DetectionEvent) Validate() error {

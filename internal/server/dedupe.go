@@ -48,5 +48,5 @@ func (c *eventCache) release(key string) {
 }
 
 func eventKey(e rotation.DetectionEvent) string {
-	return strings.Join([]string{e.Repository, e.CommitSHA, e.Rule, e.FilePath}, "\x00")
+	return strings.Join([]string{e.Repository, e.CommitSHA, e.Rule, e.FilePath, e.AccessKeyID}, "\x00")
 }
